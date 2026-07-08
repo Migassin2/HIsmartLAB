@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>服务器监控 · 移动端</title>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+<style>
+  :root{
+    --bg:#06101f;--panel:rgba(12,30,56,.6);--border:rgba(46,130,220,.35);
+    --cyan:#22d3ee;--green:#22e06b;--yellow:#f5c211;--red:#ff3b5c;--orange:#ff7a2f;
+    --text:#cfe6ff;--dim:#6f92bd;
+  }
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    background:radial-gradient(900px 500px at 50% -10%,#0d2a52,#06101f 60%),var(--bg);
+    color:var(--text);padding:12px;padding-bottom:40px;}
+  header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;}
+  header h1{font-size:17px;letter-spacing:1px;color:#7ce7ff;}
+  header .snap{font-size:11px;color:var(--dim);}
+  a.desk{font-size:11px;color:var(--cyan);text-decoration:none;border:1px solid var(--border);
+    padding:3px 9px;border-radius:5px;}
+  .kpis{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:12px;}
+  .kpi{background:var(--panel);border:1px solid var(--border);border-radius:8px;
+    padding:10px 12px;position:relative;overflow:hidden;}
+  .kpi::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--cyan);}
+  .kpi.g::before{background:var(--green);}.kpi.y::before{background:var(--yellow);}
+  .kpi.r::before{background:var(--red);}
+  .kpi .l{font-size:11px;color:var(--dim);}
+  .kpi .v{font-size:24px;font-weight:700;margin-top:2px;}
+  .kpi.g .v{color:var(--green);}.kpi.y .v{color:var(--yellow);}.kpi.r .v{color:var(--red);}
+  .kpi .v small{font-size:12px;color:var(--dim);}
+  .panel{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+    padding:10px 12px;margin-bottom:12px;}
+  .panel h2{font-size:13px;color:#8fd4ff;margin-bottom:6px;padding-left:8px;
+    border-left:3px solid var(--cyan);}
+  .chart{width:100%;height:220px;}
+  .hostgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;}
+  .host{border-radius:5px;padding:6px 4px;text-align:center;font-size:11px;font-weight:600;
+    color:#04121f;background:var(--green);}
+  .host.warning{background:var(--yellow);}.host.offline{background:var(--red);color:#fff;}
+  .host span{display:block;font-size:9px;font-weight:500;opacity:.85;}
+  ul.feed{list-style:none;}
+  ul.feed li{display:flex;gap:6px;align-items:center;font-size:11px;padding:6px 2px;
+    border-bottom:1px solid rgba(60,120,200,.12);}
+  .tag{font-size:9px;padding:1px 6px;border-radius:8px;font-weight:700;flex-shrink:0;color:#1a0a00;}
+  .tag.critical{background:var(--red);color:#fff;}.tag.major{background:var(--orange);}
+  .tag.minor{background:var(--yellow);}.tag.info{background:#3b82f6;color:#fff;}
+  .feed .who{color:#9fe0ff;flex-shrink:0;}
+  .feed .msg{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .feed .t{margin-left:auto;color:#547199;flex-shrink:0;}
+</style>
+</head>
+<body>
+  <header>
+    <div><h1>服务器监控 · 移动端</h1><div class="snap" id="snap">数据快照 --</div></div>
+    <a class="desk" href="/">🖥 大屏</a>
+  </header>
+
+  <div class="kpis">
+    <div class="kpi"><div class="l">主机总数</div><div class="v" id="k-total">–</div></div>
+    <div class="kpi g"><div class="l">在线</div><div class="v" id="k-online">–</div></div>
+    <div class="kpi y"><div class="l">告警中</div><div class="v" id="k-warning">–</div></div>
+    <div class="kpi r"><div class="l">告警总数</div><div class="v" id="k-alarms">–</div></div>
+  </div>
+
+  <div class="panel"><h2>集群健康分</h2><div class="chart" id="gauge"></div></div>
+  <div class="panel"><h2>平均资源使用率</h2><div class="chart" id="resource"></div></div>
+  <div class="panel"><h2>CPU 使用率 · TOP 10</h2><div class="chart" id="topCpu"></div></div>
+  <div class="panel"><h2>集群资源趋势 · 近7天</h2><div class="chart" id="trend"></div></div>
+  <div class="panel"><h2>机房主机分布</h2><div class="chart" id="dist"></div></div>
+  <div class="panel"><h2>告警分类统计</h2><div class="chart" id="alarmCat"></div></div>
+  <div class="panel"><h2>主机状态</h2><div class="hostgrid" id="hosts"></div></div>
+  <div class="panel"><h2>实时告警</h2><ul class="feed" id="feed"></ul></div>
+
+<script>
+const C={green:"#22e06b",yellow:"#f5c211",orange:"#ff7a2f",red:"#ff3b5c",cyan:"#22d3ee",
+  blue:"#3b82f6",purple:"#a855f7",text:"#cfe6ff",dim:"#6f92bd",grid:"rgba(80,140,220,.12)"};
+const PALETTE=[C.cyan,C.blue,C.purple,C.green,C.orange];
+const api=p=>fetch("/api/"+p).then(r=>r.json());
+const ch={},init=id=>ch[id]=ch[id]||echarts.init(document.getElementById(id));
+const ax={axisLine:{lineStyle:{color:C.dim}},axisLabel:{color:C.dim,fontSize:9},
+  splitLine:{lineStyle:{color:C.grid}}};
+const barColor=v=>v>=85?C.red:v>=70?C.orange:v>=50?C.yellow:C.green;
+const LEVEL_COLOR={critical:C.red,major:C.orange,minor:C.yellow,info:C.blue};
+const LEVEL_CN={critical:"严重",major:"重要",minor:"次要",info:"提示"};
+
+async function overview(){
+  const o=await api("overview");
+  k("k-total",o.total);k("k-online",o.online);k("k-warning",o.warning);k("k-alarms",o.alarms);
+  document.getElementById("snap").textContent="数据快照 "+o.snapshot;
+  gauge(o.avg_health);resource(o);
+}
+const k=(id,v)=>document.getElementById(id).textContent=v;
+
+function gauge(s){
+  const color=s>=70?C.green:s>=45?C.yellow:C.red;
+  init("gauge").setOption({series:[{type:"gauge",radius:"92%",startAngle:220,endAngle:-40,
+    min:0,max:100,progress:{show:true,width:12,itemStyle:{color}},
+    axisLine:{lineStyle:{width:12,color:[[1,"rgba(80,140,220,.15)"]]}},
+    axisTick:{show:false},splitLine:{show:false},axisLabel:{show:false},pointer:{show:false},
+    detail:{fontSize:38,fontWeight:700,color,offsetCenter:[0,0],formatter:"{value}"},
+    data:[{value:s}]}]});
+}
+function resource(o){
+  const rows=[["CPU",o.avg_cpu],["内存",o.avg_mem],["磁盘",o.avg_disk]];
+  init("resource").setOption({grid:{left:52,right:40,top:14,bottom:16},
+    tooltip:{trigger:"axis"},xAxis:{type:"value",max:100,...ax},
+    yAxis:{type:"category",data:rows.map(r=>r[0]),...ax,axisLabel:{color:C.text,fontSize:12}},
+    series:[{type:"bar",barWidth:16,data:rows.map(r=>({value:r[1],itemStyle:{borderRadius:8,
+      color:new echarts.graphic.LinearGradient(0,0,1,0,[{offset:0,color:C.blue},{offset:1,color:barColor(r[1])}])}})),
+      label:{show:true,position:"right",color:C.text,fontSize:10,formatter:"{c}%"}}]});
+}
+async function topCpu(){
+  const d=(await api("top/cpu")).reverse();
+  init("topCpu").setOption({grid:{left:56,right:40,top:8,bottom:16},
+    tooltip:{trigger:"axis",formatter:p=>d[p[0].dataIndex].full+"<br/>"+p[0].value+"%"},
+    xAxis:{type:"value",max:100,...ax},
+    yAxis:{type:"category",data:d.map(x=>x.hostname),...ax,axisLabel:{color:C.text,fontSize:9}},
+    series:[{type:"bar",barWidth:9,data:d.map(x=>({value:x.value,itemStyle:{color:barColor(x.value),borderRadius:4}})),
+      label:{show:true,position:"right",color:C.text,fontSize:9,formatter:"{c}%"}}]});
+}
+async function trend(){
+  const t=await api("trend");
+  const area=c=>new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:c+"66"},{offset:1,color:c+"00"}]);
+  init("trend").setOption({tooltip:{trigger:"axis"},legend:{data:["CPU %","内存 %"],
+    textStyle:{color:C.dim,fontSize:10},top:0},grid:{left:38,right:16,top:28,bottom:22},
+    xAxis:{type:"category",boundaryGap:false,data:t.ts,...ax,
+      axisLabel:{color:C.dim,fontSize:8,interval:Math.floor(t.ts.length/5)}},
+    yAxis:{type:"value",max:100,...ax},
+    series:[{name:"CPU %",type:"line",smooth:true,showSymbol:false,data:t.cpu,
+      lineStyle:{color:C.orange,width:2},areaStyle:{color:area(C.orange)}},
+      {name:"内存 %",type:"line",smooth:true,showSymbol:false,data:t.memory,
+      lineStyle:{color:C.cyan,width:2},areaStyle:{color:area(C.cyan)}}]});
+}
+async function dist(){
+  const d=await api("distribution/idc");
+  init("dist").setOption({tooltip:{trigger:"item",formatter:"{b}: {c}台 ({d}%)"},
+    legend:{bottom:0,textStyle:{color:C.dim,fontSize:10},icon:"circle"},color:PALETTE,
+    series:[{type:"pie",radius:["40%","64%"],center:["50%","44%"],
+      itemStyle:{borderColor:"#06101f",borderWidth:2},
+      label:{color:C.text,fontSize:10,formatter:"{b}\n{c}台"},data:d}]});
+}
+async function alarmCat(){
+  const s=await api("alarms/stats");const c=s.by_category;
+  init("alarmCat").setOption({grid:{left:40,right:18,top:16,bottom:22},tooltip:{trigger:"axis"},
+    xAxis:{type:"category",data:c.map(x=>x.name),...ax,axisLabel:{color:C.text,fontSize:10}},
+    yAxis:{type:"value",...ax},
+    series:[{type:"bar",barWidth:18,data:c.map(x=>x.value),
+      itemStyle:{borderRadius:[4,4,0,0],color:new echarts.graphic.LinearGradient(0,0,0,1,
+        [{offset:0,color:C.cyan},{offset:1,color:C.blue}])},
+      label:{show:true,position:"top",color:C.text,fontSize:10}}]});
+}
+async function hosts(){
+  const h=await api("hosts");
+  document.getElementById("hosts").innerHTML=h.map(x=>`<div class="host ${x.status}">${x.hostid}
+    <span>CPU ${x.cpu}%</span></div>`).join("");
+}
+async function feed(){
+  const rows=await api("alarms/recent");
+  document.getElementById("feed").innerHTML=rows.slice(0,14).map(a=>`<li>
+    <span class="tag ${a.level}">${LEVEL_CN[a.level]}</span>
+    <span class="who">${a.hostname.replace('.hismartlab.cn','')}</span>
+    <span class="msg">${a.category} · ${a.message}</span>
+    <span class="t">${a.ts_label}</span></li>`).join("");
+}
+async function refresh(){await Promise.all([overview(),topCpu(),trend(),dist(),alarmCat(),hosts(),feed()]);}
+refresh();setInterval(refresh,30000);
+window.addEventListener("resize",()=>Object.values(ch).forEach(c=>c.resize()));
+</script>
+</body>
+</html>
